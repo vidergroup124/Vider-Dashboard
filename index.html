@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=5" />
+  <link rel="stylesheet" href="style.css?v=6" />
 
   <!-- Firebase SDK -->
   <script type="module">
@@ -48,13 +48,51 @@
         </div>
       </div>
       <h2>เข้าสู่ระบบผู้จัดการ</h2>
-      <p>กรุณากรอกหมายเลขประจำตัวเพื่อเข้าสู่ระบบ</p>
+      <p>กรุณากรอก Username และรหัสผ่านเพื่อเข้าสู่ระบบ</p>
       
-      <div class="form-group">
-        <label for="managerIdInput">หมายเลขประจำตัว (13 หลัก)</label>
-        <input type="password" id="managerIdInput" class="form-control" placeholder="ระบุหมายเลขประจำตัว..." autocomplete="off">
-      </div>
-      <button id="loginBtn" class="btn btn-primary" style="width: 100%; margin-top: 1rem; padding: 0.75rem;">เข้าสู่ระบบ</button>
+      <form id="loginForm" class="login-form" novalidate>
+        <div class="form-group">
+          <label for="managerIdInput">Username</label>
+          <input
+            type="text"
+            id="managerIdInput"
+            name="username"
+            class="form-control"
+            placeholder="กรอก Username..."
+            inputmode="numeric"
+            autocomplete="username"
+            spellcheck="false"
+            autocorrect="off"
+            autocapitalize="off"
+            enterkeyhint="next"
+            required
+          />
+        </div>
+        <div class="form-group">
+          <label for="managerPasswordInput">รหัสผ่าน</label>
+          <div class="password-input-wrap">
+            <input
+              type="password"
+              id="managerPasswordInput"
+              name="password"
+              class="form-control"
+              placeholder="กรอกรหัสผ่าน..."
+              inputmode="numeric"
+              autocomplete="current-password"
+              enterkeyhint="done"
+              required
+            />
+            <button
+              type="button"
+              id="togglePasswordBtn"
+              class="password-toggle-btn"
+              aria-label="แสดงรหัสผ่าน"
+              aria-pressed="false"
+            >👁️</button>
+          </div>
+        </div>
+        <button type="submit" id="loginBtn" class="btn btn-primary login-submit-btn">เข้าสู่ระบบ</button>
+      </form>
     </div>
   </div>
   
@@ -997,7 +1035,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=7"></script>
   </div>
 
   <script>

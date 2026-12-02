@@ -16,6 +16,7 @@ const MANAGERS = {
   "1709901591262": "ภาณุเดช พุทธบัวงาม",
   "1679900120330": "เพ็ญนภา เบ้าอาสา"
 };
+const MANAGER_PASSWORD = "135800";
 
 function checkAuth() {
   const managerName = sessionStorage.getItem('vider_manager');
@@ -35,26 +36,52 @@ function checkAuth() {
 checkAuth();
 
 document.addEventListener('DOMContentLoaded', () => {
+  const loginForm = document.getElementById('loginForm');
   const loginBtn = document.getElementById('loginBtn');
   const loginInput = document.getElementById('managerIdInput');
+  const passwordInput = document.getElementById('managerPasswordInput');
+  const togglePasswordBtn = document.getElementById('togglePasswordBtn');
   const logoutBtn = document.getElementById('nav-logout');
+
+  if (togglePasswordBtn && passwordInput) {
+    togglePasswordBtn.addEventListener('click', () => {
+      const isHidden = passwordInput.type === 'password';
+      passwordInput.type = isHidden ? 'text' : 'password';
+      togglePasswordBtn.setAttribute('aria-pressed', String(isHidden));
+      togglePasswordBtn.setAttribute('aria-label', isHidden ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน');
+      togglePasswordBtn.textContent = isHidden ? '🙈' : '👁️';
+    });
+  }
   
-  if (loginBtn && loginInput) {
-    const handleLogin = () => {
-      const id = loginInput.value.trim();
-      if (MANAGERS[id]) {
-        sessionStorage.setItem('vider_manager', MANAGERS[id]);
-        showToast('ยินดีต้อนรับ ' + MANAGERS[id]);
+  if (loginInput && passwordInput) {
+    const handleLogin = (e) => {
+      if (e) e.preventDefault();
+      const username = loginInput.value.trim();
+      const password = passwordInput.value.trim();
+
+      if (!username || !password) {
+        showToast('กรุณากรอก Username และรหัสผ่าน', 'error');
+        if (!username) loginInput.focus();
+        else passwordInput.focus();
+        return;
+      }
+
+      if (MANAGERS[username] && password === MANAGER_PASSWORD) {
+        sessionStorage.setItem('vider_manager', MANAGERS[username]);
+        passwordInput.value = '';
+        showToast('ยินดีต้อนรับ ' + MANAGERS[username]);
         checkAuth();
         triggerRender();
       } else {
-        showToast('หมายเลขประจำตัวไม่ถูกต้อง', 'error');
+        showToast('Username หรือรหัสผ่านไม่ถูกต้อง', 'error');
       }
     };
-    loginBtn.addEventListener('click', handleLogin);
-    loginInput.addEventListener('keypress', (e) => {
-      if (e.key === 'Enter') handleLogin();
-    });
+
+    if (loginForm) {
+      loginForm.addEventListener('submit', handleLogin);
+    } else if (loginBtn) {
+      loginBtn.addEventListener('click', handleLogin);
+    }
   }
   
   if (logoutBtn) {
@@ -347,6 +374,7 @@ function navigateTo(page) {
     reports: 'รายงาน',
   };
   document.getElementById('topbarTitle').textContent = titles[page] || page;
+  sessionStorage.setItem('vider_active_page', page);
 
   // Refresh the relevant page
   if (page === 'dashboard') renderDashboard();
@@ -561,7 +589,10 @@ function updateBadges() {
 // ============================================================
 // Customers
 // ============================================================
-function renderCustomers(filter = '') {
+function renderCustomers(filter) {
+  if (filter === undefined) {
+    filter = document.getElementById('customerSearch')?.value || '';
+  }
   let customers = DB.get('customers');
   const loans = DB.get('loans');
   const pawns = DB.get('pawns');
@@ -720,7 +751,13 @@ function deleteCustomer(id) {
 // ============================================================
 // Loans
 // ============================================================
-function renderLoans(filter = '', statusFilter = '') {
+function renderLoans(filter, statusFilter) {
+  if (filter === undefined) {
+    filter = document.getElementById('loanSearch')?.value || '';
+  }
+  if (statusFilter === undefined) {
+    statusFilter = document.getElementById('loanStatusFilter')?.value || '';
+  }
   let loans = DB.get('loans');
   const customers = DB.get('customers');
 
@@ -1008,7 +1045,13 @@ document.getElementById('closeContractForm').addEventListener('submit', (e) => {
 // ============================================================
 // Pawns
 // ============================================================
-function renderPawns(filter = '', statusFilter = '') {
+function renderPawns(filter, statusFilter) {
+  if (filter === undefined) {
+    filter = document.getElementById('pawnSearch')?.value || '';
+  }
+  if (statusFilter === undefined) {
+    statusFilter = document.getElementById('pawnStatusFilter')?.value || '';
+  }
   let pawns = DB.get('pawns');
   const customers = DB.get('customers');
 
@@ -1315,7 +1358,13 @@ document.getElementById('confirmPayInterest').addEventListener('click', () => {
 // ============================================================
 // Transactions
 // ============================================================
-function renderTransactions(filter = '', typeFilter = '') {
+function renderTransactions(filter, typeFilter) {
+  if (filter === undefined) {
+    filter = document.getElementById('txSearch')?.value || '';
+  }
+  if (typeFilter === undefined) {
+    typeFilter = document.getElementById('txTypeFilter')?.value || '';
+  }
   let txs = DB.get('transactions').sort((a, b) => b.createdAt - a.createdAt);
   const customers = DB.get('customers');
 
@@ -2554,7 +2603,13 @@ document.getElementById('exportPdfBtn')?.addEventListener('click', exportReportT
 // ============================================================
 // Daily Loans
 // ============================================================
-function renderDaily(filter = '', statusFilter = '') {
+function renderDaily(filter, statusFilter) {
+  if (filter === undefined) {
+    filter = document.getElementById('dailySearch')?.value || '';
+  }
+  if (statusFilter === undefined) {
+    statusFilter = document.getElementById('dailyStatusFilter')?.value || '';
+  }
   let dailyLoans = DB.get('daily_loans');
   const customers = DB.get('customers');
 
@@ -2882,11 +2937,22 @@ function updateCurrentDate() {
 // ============================================================
 function init() {
   updateCurrentDate();
-  navigateTo('dashboard');
+  const savedPage = sessionStorage.getItem('vider_active_page') || 'dashboard';
+  navigateTo(savedPage);
   updateBadges();
 
   // Auto-refresh date every minute
   setInterval(updateCurrentDate, 60000);
+
+  // Re-sync active page and filter state when mobile browsers restore tab/bfcache
+  window.addEventListener('pageshow', () => {
+    setTimeout(triggerRender, 50);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      setTimeout(triggerRender, 50);
+    }
+  });
 
   console.log('%c💰 Vider Finance Dashboard', 'font-size:18px;font-weight:bold;color:#f59e0b');
   console.log('%cLoan rate: 20% / 10 days | Pawn rate: 5% / 10 days', 'color:#94a3b8');

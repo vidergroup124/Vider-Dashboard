@@ -1309,6 +1309,301 @@ body {
   padding: 0.75rem;
 }
 
+/* ============================================================
+   Skip Payment Day & Batch Payment Collection Styles
+   ============================================================ */
+.page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.btn-skip-day {
+  background: var(--accent-purple-dim);
+  color: #c4b5fd;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  font-weight: 500;
+}
+
+.btn-skip-day:hover {
+  background: rgba(139, 92, 246, 0.25);
+  color: #ffffff;
+  border-color: var(--accent-purple);
+  transform: translateY(-1px);
+}
+
+.modal-lg {
+  width: 720px;
+}
+
+.modal-lg .modal-form {
+  max-height: 82vh;
+  overflow-y: auto;
+}
+
+.skip-modal-desc {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  background: rgba(139, 92, 246, 0.08);
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm) var(--space-md);
+}
+
+.skip-day-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+}
+
+.skip-form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.skip-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.skip-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.skip-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--accent-purple);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm) var(--space-md);
+  font-size: 0.85rem;
+}
+
+.skip-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.skip-item-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.skip-item-date {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.skip-item-note {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.skip-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-purple-dim);
+  color: #c4b5fd;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Batch Pay Section inside Customer Details Modal */
+.batch-pay-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--border-color);
+}
+
+.batch-pay-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.batch-pay-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.batch-pay-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.batch-select-all-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-block-size: 44px;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-weight: 500;
+  font-size: 0.9rem;
+  user-select: none;
+}
+
+.batch-pay-hint {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.batch-pay-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.batch-pay-row {
+  display: grid;
+  grid-template-columns: auto 1fr minmax(125px, 145px);
+  align-items: center;
+  gap: var(--space-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm) var(--space-md);
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.batch-pay-row.checked {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.batch-row-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  cursor: pointer;
+  margin: -6px 0 -6px -8px;
+}
+
+.batch-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.batch-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.batch-row-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.batch-row-amount-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.batch-row-amount-wrap label {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.batch-row-amount {
+  width: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  padding: 6px 10px;
+  font-family: var(--font-body);
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.batch-row-amount:focus {
+  border-color: var(--accent-emerald);
+  box-shadow: 0 0 0 2px var(--accent-emerald-dim);
+}
+
+.batch-pay-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-surface);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm) var(--space-md);
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.batch-pay-summary strong {
+  color: var(--text-primary);
+}
+
+.batch-pay-total strong {
+  color: var(--accent-emerald);
+  font-size: 1.15rem;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none !important;
+  filter: none !important;
+}
+
+@media (max-width: 640px) {
+  .batch-pay-row {
+    grid-template-columns: auto 1fr;
+  }
+  .batch-row-amount-wrap {
+    grid-column: 1 / -1;
+    padding-left: 36px;
+  }
+}
+
 .text-danger {
   color: var(--danger-color) !important;
 }

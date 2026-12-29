@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=6" />
+  <link rel="stylesheet" href="style.css?v=8" />
 
   <!-- Firebase SDK -->
   <script type="module">
@@ -336,7 +336,10 @@
       <section class="page" id="page-loans">
         <div class="page-header">
           <h1>จัดการกู้ดอกสะสมรายวัน</h1>
-          <button class="btn btn-primary" id="addLoanBtn">+ เพิ่มสัญญา</button>
+          <div class="page-header-actions">
+            <button type="button" class="btn btn-skip-day" id="skipLoanDayBtn" onclick="openSkipDayModal('loan')">⏸️ งดจ่ายสำหรับวันที่...</button>
+            <button class="btn btn-primary" id="addLoanBtn">+ เพิ่มสัญญา</button>
+          </div>
         </div>
         <div class="card">
           <div class="table-toolbar">
@@ -375,7 +378,10 @@
       <section class="page" id="page-daily">
         <div class="page-header">
           <h1>จัดการเงินกู้รายวัน</h1>
-          <button class="btn btn-primary" id="addDailyBtn">+ เพิ่มกู้รายวัน</button>
+          <div class="page-header-actions">
+            <button type="button" class="btn btn-skip-day" id="skipDailyDayBtn" onclick="openSkipDayModal('daily')">⏸️ งดจ่ายสำหรับวันที่...</button>
+            <button class="btn btn-primary" id="addDailyBtn">+ เพิ่มกู้รายวัน</button>
+          </div>
         </div>
         <div class="card">
           <div class="table-toolbar">
@@ -415,7 +421,10 @@
       <section class="page" id="page-pawns">
         <div class="page-header">
           <h1>จัดการจำนำ</h1>
-          <button class="btn btn-primary" id="addPawnBtn">+ เพิ่มรายการจำนำ</button>
+          <div class="page-header-actions">
+            <button type="button" class="btn btn-skip-day" id="skipPawnDayBtn" onclick="openSkipDayModal('pawn')">⏸️ งดจ่ายสำหรับวันที่...</button>
+            <button class="btn btn-primary" id="addPawnBtn">+ เพิ่มรายการจำนำ</button>
+          </div>
         </div>
         <div class="card">
           <div class="table-toolbar">
@@ -995,7 +1004,7 @@
     </div>
   </dialog>
 
-  <dialog class="modal" id="customerDetailsModal" aria-labelledby="customerDetailsTitle">
+  <dialog class="modal modal-lg" id="customerDetailsModal" aria-labelledby="customerDetailsTitle">
     <div class="modal-content">
       <div class="modal-header">
         <h2 id="customerDetailsTitle">รายละเอียดลูกค้า</h2>
@@ -1005,8 +1014,103 @@
         <div class="pay-detail" id="customerDetailsContent">
           <!-- Content injected via JS -->
         </div>
+
+        <div class="batch-pay-section" id="batchPaySection">
+          <div class="batch-pay-header">
+            <h3 class="batch-pay-title">💰 เก็บเงินรวดเดียว (ทุกสัญญาที่กำลังดำเนินการ)</h3>
+            <span class="card-badge" id="batchPayContractCount">0 สัญญา</span>
+          </div>
+
+          <div class="form-row batch-pay-controls">
+            <div class="form-group">
+              <label for="batchPayDate">วันที่รับเงิน</label>
+              <input type="date" id="batchPayDate" class="form-control" />
+            </div>
+            <div class="form-group">
+              <label for="batchPayNote">หมายเหตุ (ใช้ร่วมกัน)</label>
+              <input type="text" id="batchPayNote" class="form-control" placeholder="เช่น รับเงินรวดเดียว..." />
+            </div>
+          </div>
+
+          <div class="batch-pay-toolbar">
+            <label class="checkbox-label batch-select-all-label" for="batchPaySelectAll">
+              <input type="checkbox" id="batchPaySelectAll" class="checkbox-custom" />
+              <span>เลือกทั้งหมด</span>
+            </label>
+            <span class="batch-pay-hint">ติ๊กเลือกสัญญาที่ต้องการและปรับยอดรับเงินได้</span>
+          </div>
+
+          <div class="batch-pay-list" id="batchPayList">
+            <!-- Populated via JS -->
+          </div>
+
+          <div class="batch-pay-summary" id="batchPaySummary">
+            <div>เลือกแล้ว <strong id="batchPaySelectedCount">0</strong> สัญญา</div>
+            <div class="batch-pay-total">ยอดรวม: <strong id="batchPayTotalAmount">฿0</strong></div>
+          </div>
+        </div>
+
         <div class="modal-actions">
           <button type="button" class="btn btn-ghost" id="cancelCustomerDetails">ปิดหน้าต่าง</button>
+          <button type="button" class="btn btn-success" id="confirmBatchPayBtn" disabled>💵 ยืนยันรับเงินรวดเดียว (฿0)</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Skip / Holiday Payment Date Modal -->
+  <dialog class="modal modal-lg" id="skipDayModal" aria-labelledby="skipDayModalTitle">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 id="skipDayModalTitle">จัดการวันงดจ่าย</h2>
+        <button class="modal-close" id="closeSkipDayModal" aria-label="ปิด">✕</button>
+      </div>
+      <div class="modal-form">
+        <p class="skip-modal-desc">
+          เลือกวันที่ต้องการงดจ่าย (เช่น วันหยุดเทศกาลหรือโอกาสสำคัญ) ระบบจะไม่นับวันดังกล่าวเป็นวันที่ค้างและไม่คิดดอกเบี้ยในวันนั้น สามารถเลือกงดจ่ายให้ลูกค้าทุกคนหรือเฉพาะบางรายได้
+        </p>
+
+        <form id="skipDayForm" class="skip-day-form" novalidate>
+          <input type="hidden" id="skipDayType" value="loan" />
+          <div class="form-row">
+            <div class="form-group">
+              <label for="skipDateStart">ตั้งแต่วันที่ *</label>
+              <input type="date" id="skipDateStart" required />
+            </div>
+            <div class="form-group">
+              <label for="skipDateEnd">ถึงวันที่ (วันเดียวเว้นว่างหรือเลือกวันเดิม)</label>
+              <input type="date" id="skipDateEnd" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="skipCustomer">ลูกค้า</label>
+              <select id="skipCustomer">
+                <option value="">ลูกค้าทุกคน</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="skipNote">เหตุผล / โอกาสสำคัญ</label>
+              <input type="text" id="skipNote" placeholder="เช่น วันปีใหม่, สงกรานต์, วันหยุดเทศกาล" />
+            </div>
+          </div>
+          <div class="skip-form-actions">
+            <button type="submit" class="btn btn-primary">⏸️ บันทึกวันงดจ่าย</button>
+          </div>
+        </form>
+
+        <div class="skip-list-section">
+          <div class="batch-pay-header">
+            <h3 class="batch-pay-title" id="skipListHeading">รายการวันงดจ่ายที่บันทึกไว้</h3>
+            <span class="card-badge" id="skipDayCountBadge">0 รายการ</span>
+          </div>
+          <div class="skip-list" id="skipDayList">
+            <div class="empty-state">ยังไม่มีวันงดจ่าย</div>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="cancelSkipDayModal">ปิดหน้าต่าง</button>
         </div>
       </div>
     </div>
@@ -1035,7 +1139,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
   </div>
 
   <script>

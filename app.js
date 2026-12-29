@@ -109,7 +109,8 @@ window.APP_DATA = {
   loans: JSON.parse(localStorage.getItem('vider_loans') || '[]'),
   pawns: JSON.parse(localStorage.getItem('vider_pawns') || '[]'),
   daily_loans: JSON.parse(localStorage.getItem('vider_daily_loans') || '[]'),
-  transactions: JSON.parse(localStorage.getItem('vider_transactions') || '[]')
+  transactions: JSON.parse(localStorage.getItem('vider_transactions') || '[]'),
+  skip_days: JSON.parse(localStorage.getItem('vider_skip_days') || '[]')
 };
 
 const DB = {
@@ -169,7 +170,7 @@ function triggerRender() {
 }
 
 window.addEventListener('firebaseReady', async () => {
-  const collections = ['customers', 'loans', 'pawns', 'daily_loans', 'transactions'];
+  const collections = ['customers', 'loans', 'pawns', 'daily_loans', 'transactions', 'skip_days'];
   let totalDocs = 0;
   
   try {
@@ -267,28 +268,95 @@ function formatDate(d) {
   return `${parseInt(day)}/${parseInt(m)}/${parseInt(y) + 543}`;
 }
 
+// ============================================================
+// Skip / Holiday Payment Date Helpers
+// ============================================================
+function generateDateRange(startDate, endDate) {
+  if (!startDate) return [];
+  const end = endDate && endDate >= startDate ? endDate : startDate;
+  const dates = [];
+  let cursor = startDate;
+  let guard = 0;
+  while (cursor <= end && guard < 366) {
+    dates.push(cursor);
+    cursor = addDays(cursor, 1);
+    guard++;
+  }
+  return dates;
+}
+
+function getSkipDatesSet(type, customerId = '') {
+  const skips = DB.get('skip_days');
+  const set = new Set();
+  for (const s of skips) {
+    if (!s || !s.date) continue;
+    if (type && s.type !== type) continue;
+    if (s.customerId && s.customerId !== customerId) continue;
+    set.add(s.date);
+  }
+  return set;
+}
+
+function isDateSkipped(dateStr, type, customerId = '') {
+  if (!dateStr) return false;
+  return getSkipDatesSet(type, customerId).has(dateStr);
+}
+
+function getSkippedDaysCount(startDate, endDate, type, customerId = '') {
+  if (!startDate || !endDate || endDate <= startDate) return 0;
+  const skipSet = getSkipDatesSet(type, customerId);
+  if (skipSet.size === 0) return 0;
+  let skipped = 0;
+  for (const d of skipSet) {
+    if (d > startDate && d <= endDate) skipped++;
+  }
+  return skipped;
+}
+
+function countBillableDays(startDate, endDate, type, customerId = '') {
+  const rawDays = daysBetween(startDate, endDate);
+  if (rawDays <= 0) return 0;
+  const skipped = getSkippedDaysCount(startDate, endDate, type, customerId);
+  return Math.max(0, rawDays - skipped);
+}
+
+function addBillableDays(startDate, billableDaysToAdd, type, customerId = '') {
+  if (billableDaysToAdd <= 0) return startDate;
+  const skipSet = getSkipDatesSet(type, customerId);
+  if (skipSet.size === 0) return addDays(startDate, billableDaysToAdd);
+  let cursor = startDate;
+  let counted = 0;
+  let guard = 0;
+  while (counted < billableDaysToAdd && guard < 3650) {
+    cursor = addDays(cursor, 1);
+    guard++;
+    if (!skipSet.has(cursor)) counted++;
+  }
+  return cursor;
+}
+
 /** Calculate accrued interest for a contract (total periods elapsed) */
-function calcAccruedInterest(startDate, rate, principal) {
-  const days = daysBetween(startDate, endDate);
+function calcAccruedInterest(startDate, rate, principal, endDate = today(), type = 'pawn', customerId = '') {
+  const days = countBillableDays(startDate, endDate, type, customerId);
   if (days <= 0) return 0;
   const periods = Math.floor(days / PERIOD_DAYS);
   return periods * (principal * rate);
 }
 
-/** Calculate periods elapsed since contract start */
-function calcPeriods(startDate, endDate = today()) {
-  const days = daysBetween(startDate, today());
+/** Calculate periods elapsed since contract start (excluding skip days) */
+function calcPeriods(startDate, endDate = today(), type = 'pawn', customerId = '') {
+  const days = countBillableDays(startDate, endDate, type, customerId);
   return Math.max(0, Math.floor(days / PERIOD_DAYS));
 }
 
 /**
  * Calculate UNPAID interest = (elapsed - paid) * principal * rate
- * paidPeriods defaults to 0 for legacy records
+ * Excludes skip/holiday dates for the given contract type & customer.
  */
-function calcUnpaidInterest(item) {
+function calcUnpaidInterest(item, asOfDate = null) {
   if (item._loanDefault) {
-    const endDate = item.status === 'paid' && item.closedDate ? item.closedDate : today();
-    const days = Math.max(0, daysBetween(item.date, endDate));
+    const endDate = asOfDate || (item.status === 'paid' && item.closedDate ? item.closedDate : today());
+    const days = countBillableDays(item.date, endDate, 'loan', item.customerId);
     const rate = item.rate || LOAN_RATE;
     const dailyInterest = item.amount * (rate / 10);
     const totalAccrued = dailyInterest * days;
@@ -297,8 +365,8 @@ function calcUnpaidInterest(item) {
     return Math.max(0, totalAccrued - totalPaid);
   }
   
-  const endDate = (item.status === 'paid' || item.status === 'redeemed' || item.status === 'forfeited') && item.closedDate ? item.closedDate : today();
-  const elapsed = calcPeriods(item.date, endDate);
+  const endDate = asOfDate || ((item.status === 'paid' || item.status === 'redeemed' || item.status === 'forfeited') && item.closedDate ? item.closedDate : today());
+  const elapsed = calcPeriods(item.date, endDate, 'pawn', item.customerId);
   const rate = item.rate || PAWN_RATE;
   const interestPerPeriod = item.amount * rate;
   const accrued = elapsed * interestPerPeriod;
@@ -314,7 +382,7 @@ function nextDueDate(item) {
     const legacyPaid = (item.paidPeriods || 0) * (item.amount * rate);
     const totalPaid = item.paidInterest !== undefined ? item.paidInterest : legacyPaid;
     const equivalentDaysPaid = dailyInterest > 0 ? Math.floor(totalPaid / dailyInterest) : 0;
-    return addDays(item.date, equivalentDaysPaid + PERIOD_DAYS);
+    return addBillableDays(item.date, equivalentDaysPaid + PERIOD_DAYS, 'loan', item.customerId);
   }
   
   const rate = item.rate || PAWN_RATE;
@@ -322,7 +390,7 @@ function nextDueDate(item) {
   const legacyPaid = (item.paidPeriods || 0) * interestPerPeriod;
   const totalPaid = item.paidInterest !== undefined ? item.paidInterest : legacyPaid;
   const paid = interestPerPeriod > 0 ? Math.floor(totalPaid / interestPerPeriod) : 0;
-  return addDays(item.date, (paid + 1) * PERIOD_DAYS);
+  return addBillableDays(item.date, (paid + 1) * PERIOD_DAYS, 'pawn', item.customerId);
 }
 
 function getContractStatus(item) {
@@ -474,23 +542,20 @@ function renderDashboard() {
   });
 
   dailyLoans.forEach(item => {
-    const elapsedDays = daysBetween(item.date, today());
-    // calculate expected paid up to yesterday (to not penalize today prematurely) or today
-    // Let's use elapsedDays. If it's day 1 (tomorrow), elapsedDays = 1.
+    const elapsedDays = countBillableDays(item.date, today(), 'daily', item.customerId);
+    const skippedToday = isDateSkipped(today(), 'daily', item.customerId);
     const expectedPaid = Math.min(item.totalAmount, elapsedDays * item.dailyInstallment);
     const actualPaid = item.paidAmount || 0;
     
-    if (actualPaid < expectedPaid || elapsedDays >= 0 && actualPaid < item.totalAmount) {
+    if (actualPaid < expectedPaid || (!skippedToday && elapsedDays >= 0 && actualPaid < item.totalAmount)) {
       const isOverdue = actualPaid < expectedPaid;
-      const daysLeft = Math.max(0, item.durationDays - elapsedDays);
       const dueInterest = expectedPaid - actualPaid; // Amount needed to catch up
       
-      // If overdue or due today
-      if (dueInterest > 0 || (elapsedDays >= 0 && actualPaid < item.totalAmount)) {
+      if (dueInterest > 0 || (!skippedToday && elapsedDays >= 0 && actualPaid < item.totalAmount)) {
          dueItems.push({
            ...item,
            _type: 'daily',
-           due: addDays(item.date, elapsedDays), 
+           due: today(),
            daysLeft: isOverdue ? -1 : 0,
            liveStatus: isOverdue ? 'overdue' : 'active',
            displayAmount: dueInterest > 0 ? dueInterest : item.dailyInstallment
@@ -700,9 +765,13 @@ function editCustomer(id) {
   if (c) openCustomerModal(c);
 }
 
+let _batchPayCustomerId = null;
+
 function viewCustomerDetails(id) {
   const c = DB.get('customers').find(c => c.id === id);
   if (!c) return;
+
+  _batchPayCustomerId = id;
 
   const allLoans = DB.get('loans').filter(l => l.customerId === id);
   const allPawns = DB.get('pawns').filter(p => p.customerId === id);
@@ -721,22 +790,507 @@ function viewCustomerDetails(id) {
   document.getElementById('customerDetailsContent').innerHTML = `
     <strong>ชื่อ:</strong> ${c.name}<br>
     <strong>เบอร์โทร:</strong> ${c.phone || '-'}<br>
-    <hr style="margin: 1rem 0; border: none; border-top: 1px dashed var(--border-light);">
-    <strong style="color:var(--text-light)">ยอดกู้สะสมทั้งหมด (ทุกสัญญา):</strong><br>
+    <hr style="margin: 0.75rem 0; border: none; border-top: 1px dashed var(--border-color);">
+    <strong style="color:var(--text-primary)">ยอดกู้สะสมทั้งหมด (ทุกสัญญา):</strong><br>
     - กู้ดอกสะสม: ${formatMoney(totalLoan)}<br>
     - จำนำ: ${formatMoney(totalPawn)}<br>
     - กู้รายวัน: ${formatMoney(totalDaily)}<br>
     <strong>รวมยอดกู้ทั้งหมด:</strong> <span style="color:var(--accent-emerald);font-size:1.1rem">${formatMoney(allTimePrincipal)}</span><br>
-    <hr style="margin: 1rem 0; border: none; border-top: 1px dashed var(--border-light);">
-    <strong>กำไรที่ได้จากลูกค้ารายนี้ (เฉพาะดอกเบี้ย):</strong><br>
-    <span style="color:var(--accent-purple);font-size:1.2rem;font-weight:bold">${formatMoney(allTimeProfit)}</span>
+    <hr style="margin: 0.75rem 0; border: none; border-top: 1px dashed var(--border-color);">
+    <strong>กำไรที่ได้จากลูกค้ารายนี้ (เฉพาะดอกเบี้ย):</strong>
+    <span style="color:var(--accent-purple);font-size:1.15rem;font-weight:bold;margin-left:6px">${formatMoney(allTimeProfit)}</span>
   `;
 
+  const batchDateEl = document.getElementById('batchPayDate');
+  const batchNoteEl = document.getElementById('batchPayNote');
+  if (batchDateEl) batchDateEl.value = today();
+  if (batchNoteEl) batchNoteEl.value = '';
+
+  renderBatchPayList(id, batchDateEl?.value || today());
   document.getElementById('customerDetailsModal').showModal();
 }
 
+function getCustomerBatchItems(customerId, asOfDate) {
+  const items = [];
+  const loans = DB.get('loans').filter(l => l.customerId === customerId && l.status !== 'paid');
+  const dailyLoans = DB.get('daily_loans').filter(d => d.customerId === customerId && d.status !== 'paid');
+  const pawns = DB.get('pawns').filter(p => p.customerId === customerId && !['redeemed', 'forfeited'].includes(p.status));
+
+  loans.forEach((l, idx) => {
+    const rate = l.rate || LOAN_RATE;
+    const dailyInterest = l.amount * (rate / 10);
+    const billableDays = countBillableDays(l.date, asOfDate, 'loan', l.customerId);
+    const skippedDays = getSkippedDaysCount(l.date, asOfDate, 'loan', l.customerId);
+    const unpaid = calcUnpaidInterest({ ...l, _loanDefault: true }, asOfDate);
+    const suggested = unpaid > 0 ? unpaid : dailyInterest;
+    items.push({
+      type: 'loan',
+      id: l.id,
+      badge: 'กู้ดอกสะสม',
+      badgeClass: 'badge-loan',
+      title: `สัญญาเงินกู้ #${idx + 1} (${formatMoney(l.amount)})`,
+      meta: `ดอก ${formatMoney(dailyInterest)}/วัน • ผ่านมา ${billableDays} วัน${skippedDays > 0 ? ` (งดจ่าย ${skippedDays} วัน)` : ''} • ค้าง ${formatMoney(unpaid)}`,
+      dueAmount: unpaid,
+      suggestedAmount: Math.round(suggested * 100) / 100,
+      maxAmount: null,
+      defaultChecked: unpaid > 0,
+    });
+  });
+
+  dailyLoans.forEach((d, idx) => {
+    const paid = d.paidAmount || 0;
+    const remaining = Math.max(0, d.totalAmount - paid);
+    if (remaining <= 0) return;
+    const billableDays = countBillableDays(d.date, asOfDate, 'daily', d.customerId);
+    const skippedDays = getSkippedDaysCount(d.date, asOfDate, 'daily', d.customerId);
+    const expectedPaid = Math.min(d.totalAmount, billableDays * d.dailyInstallment);
+    const overdueAmount = Math.max(0, expectedPaid - paid);
+    const suggested = Math.min(remaining, overdueAmount > 0 ? overdueAmount : d.dailyInstallment);
+    items.push({
+      type: 'daily',
+      id: d.id,
+      badge: 'กู้รายวัน',
+      badgeClass: 'badge-active',
+      title: `กู้รายวัน #${idx + 1} (${formatMoney(d.amount)})`,
+      meta: `ส่ง ${formatMoney(d.dailyInstallment)}/วัน • คงเหลือ ${formatMoney(remaining)}${skippedDays > 0 ? ` • งดจ่าย ${skippedDays} วัน` : ''} • ${overdueAmount > 0 ? `ค้าง ${formatMoney(overdueAmount)}` : 'ยังไม่ค้าง'}`,
+      dueAmount: overdueAmount,
+      suggestedAmount: Math.round(suggested * 100) / 100,
+      maxAmount: Math.round(remaining * 100) / 100,
+      defaultChecked: overdueAmount > 0,
+    });
+  });
+
+  pawns.forEach((p, idx) => {
+    const rate = p.rate || PAWN_RATE;
+    const interestPerPeriod = p.amount * rate;
+    const elapsed = calcPeriods(p.date, asOfDate, 'pawn', p.customerId);
+    const skippedDays = getSkippedDaysCount(p.date, asOfDate, 'pawn', p.customerId);
+    const unpaid = calcUnpaidInterest(p, asOfDate);
+    const suggested = unpaid > 0 ? unpaid : interestPerPeriod;
+    items.push({
+      type: 'pawn',
+      id: p.id,
+      badge: 'จำนำ',
+      badgeClass: 'badge-pawn',
+      title: `${p.item || `จำนำ #${idx + 1}`} (${formatMoney(p.amount)})`,
+      meta: `ดอก ${formatMoney(interestPerPeriod)}/รอบ • ${elapsed} รอบ${skippedDays > 0 ? ` (งดจ่าย ${skippedDays} วัน)` : ''} • ค้าง ${formatMoney(unpaid)}`,
+      dueAmount: unpaid,
+      suggestedAmount: Math.round(suggested * 100) / 100,
+      maxAmount: null,
+      defaultChecked: unpaid > 0,
+    });
+  });
+
+  return items;
+}
+
+function renderBatchPayList(customerId, asOfDate) {
+  const listEl = document.getElementById('batchPayList');
+  const countEl = document.getElementById('batchPayContractCount');
+  const selectAllEl = document.getElementById('batchPaySelectAll');
+  const toolbarEl = document.querySelector('.batch-pay-toolbar');
+  const summaryEl = document.getElementById('batchPaySummary');
+  if (!listEl) return;
+
+  const items = getCustomerBatchItems(customerId, asOfDate || today());
+  if (countEl) countEl.textContent = `${items.length} สัญญา`;
+
+  if (items.length === 0) {
+    listEl.innerHTML = '<div class="empty-state" style="padding:1.25rem 0;">ไม่มีสัญญาที่กำลังดำเนินการของลูกค้ารายนี้</div>';
+    if (toolbarEl) toolbarEl.style.display = 'none';
+    if (summaryEl) summaryEl.style.display = 'none';
+    if (selectAllEl) {
+      selectAllEl.checked = false;
+      selectAllEl.indeterminate = false;
+    }
+    updateBatchPaySummary();
+    return;
+  }
+
+  if (toolbarEl) toolbarEl.style.display = 'flex';
+  if (summaryEl) summaryEl.style.display = 'flex';
+
+  listEl.innerHTML = items.map(item => `
+    <div class="batch-pay-row ${item.defaultChecked ? 'checked' : ''}" data-batch-type="${item.type}" data-batch-id="${item.id}" data-batch-max="${item.maxAmount ?? ''}">
+      <label class="batch-row-check">
+        <input type="checkbox" class="checkbox-custom batch-item-check" ${item.defaultChecked ? 'checked' : ''} />
+      </label>
+      <div class="batch-row-info">
+        <div class="batch-row-title">
+          <span class="type-badge ${item.badgeClass}">${item.badge}</span>
+          <span>${item.title}</span>
+        </div>
+        <div class="batch-row-meta">${item.meta}</div>
+      </div>
+      <div class="batch-row-amount-wrap">
+        <label>ยอดรับ (บาท)</label>
+        <input
+          type="number"
+          class="batch-row-amount"
+          min="0"
+          step="any"
+          ${item.maxAmount !== null ? `max="${item.maxAmount}"` : ''}
+          value="${item.suggestedAmount}"
+        />
+      </div>
+    </div>
+  `).join('');
+
+  listEl.querySelectorAll('.batch-item-check').forEach(chk => {
+    chk.addEventListener('change', (e) => {
+      e.target.closest('.batch-pay-row')?.classList.toggle('checked', e.target.checked);
+      updateBatchPaySummary();
+    });
+  });
+
+  listEl.querySelectorAll('.batch-row-amount').forEach(inp => {
+    inp.addEventListener('input', updateBatchPaySummary);
+  });
+
+  updateBatchPaySummary();
+}
+
+function updateBatchPaySummary() {
+  const listEl = document.getElementById('batchPayList');
+  const selectAllEl = document.getElementById('batchPaySelectAll');
+  const selectedCountEl = document.getElementById('batchPaySelectedCount');
+  const totalAmountEl = document.getElementById('batchPayTotalAmount');
+  const confirmBtn = document.getElementById('confirmBatchPayBtn');
+  if (!listEl) return;
+
+  const rows = Array.from(listEl.querySelectorAll('.batch-pay-row'));
+  let selectedCount = 0;
+  let totalAmount = 0;
+
+  rows.forEach(row => {
+    const chk = row.querySelector('.batch-item-check');
+    const amtInput = row.querySelector('.batch-row-amount');
+    if (chk && chk.checked) {
+      selectedCount++;
+      totalAmount += Math.max(0, parseFloat(amtInput?.value) || 0);
+    }
+  });
+
+  if (selectAllEl) {
+    if (rows.length === 0) {
+      selectAllEl.checked = false;
+      selectAllEl.indeterminate = false;
+    } else if (selectedCount === 0) {
+      selectAllEl.checked = false;
+      selectAllEl.indeterminate = false;
+    } else if (selectedCount === rows.length) {
+      selectAllEl.checked = true;
+      selectAllEl.indeterminate = false;
+    } else {
+      selectAllEl.checked = false;
+      selectAllEl.indeterminate = true;
+    }
+  }
+
+  if (selectedCountEl) selectedCountEl.textContent = String(selectedCount);
+  if (totalAmountEl) totalAmountEl.textContent = formatMoney(totalAmount);
+  if (confirmBtn) {
+    confirmBtn.disabled = selectedCount === 0 || totalAmount <= 0;
+    confirmBtn.textContent = `💵 ยืนยันรับเงินรวดเดียว (${formatMoney(totalAmount)})`;
+  }
+}
+
+document.getElementById('batchPaySelectAll')?.addEventListener('change', (e) => {
+  const checked = e.target.checked;
+  document.querySelectorAll('#batchPayList .batch-pay-row').forEach(row => {
+    const chk = row.querySelector('.batch-item-check');
+    if (chk) chk.checked = checked;
+    row.classList.toggle('checked', checked);
+  });
+  updateBatchPaySummary();
+});
+
+document.getElementById('batchPayDate')?.addEventListener('change', (e) => {
+  if (_batchPayCustomerId) {
+    renderBatchPayList(_batchPayCustomerId, e.target.value || today());
+  }
+});
+
+document.getElementById('confirmBatchPayBtn')?.addEventListener('click', () => {
+  if (!_batchPayCustomerId) return;
+  const cust = DB.get('customers').find(c => c.id === _batchPayCustomerId);
+  const dateStr = document.getElementById('batchPayDate')?.value || today();
+  const sharedNote = (document.getElementById('batchPayNote')?.value || '').trim();
+
+  const checkedRows = Array.from(document.querySelectorAll('#batchPayList .batch-pay-row')).filter(
+    row => row.querySelector('.batch-item-check')?.checked
+  );
+
+  if (checkedRows.length === 0) {
+    showToast('กรุณาติ๊กเลือกอย่างน้อย 1 สัญญา', 'error');
+    return;
+  }
+
+  const loans = DB.get('loans');
+  const pawns = DB.get('pawns');
+  const dailyLoans = DB.get('daily_loans');
+  const txs = DB.get('transactions');
+
+  let loansChanged = false;
+  let pawnsChanged = false;
+  let dailyChanged = false;
+
+  const baseTime = Date.now();
+  const staged = [];
+
+  for (const row of checkedRows) {
+    const type = row.dataset.batchType;
+    const id = row.dataset.batchId;
+    const amount = parseFloat(row.querySelector('.batch-row-amount')?.value);
+    if (!amount || amount <= 0) {
+      showToast('กรุณากรอกจำนวนเงินให้มากกว่า 0 ทุกรายการที่เลือก', 'error');
+      return;
+    }
+    if (type === 'daily') {
+      const dItem = dailyLoans.find(d => d.id === id);
+      if (dItem) {
+        const remaining = Math.max(0, dItem.totalAmount - (dItem.paidAmount || 0));
+        if (amount > remaining + 0.01) {
+          showToast(`ยอดกู้รายวันเกินคงเหลือ (${formatMoney(remaining)})`, 'error');
+          return;
+        }
+      }
+    }
+    staged.push({ type, id, amount });
+  }
+
+  let totalCollected = 0;
+  staged.forEach((entry, idx) => {
+    const { type, id, amount } = entry;
+    totalCollected += amount;
+
+    if (type === 'loan') {
+      const i = loans.findIndex(l => l.id === id);
+      if (i >= 0) {
+        const rate = loans[i].rate || LOAN_RATE;
+        const legacyPaid = (loans[i].paidPeriods || 0) * (loans[i].amount * rate);
+        const currentPaid = loans[i].paidInterest !== undefined ? loans[i].paidInterest : legacyPaid;
+        loans[i].paidInterest = currentPaid + amount;
+        loans[i].status = getContractStatus({ ...loans[i], _loanDefault: true });
+        loansChanged = true;
+
+        txs.push({
+          id: genId() + '_' + idx,
+          date: dateStr,
+          type: 'interest',
+          customerId: loans[i].customerId,
+          amount,
+          note: sharedNote || `รับดอกเงินกู้ (รวดเดียว) ${formatMoney(amount)} – ${cust?.name || ''}`,
+          subType: 'loan',
+          refId: id,
+          createdAt: baseTime + idx,
+        });
+      }
+    } else if (type === 'pawn') {
+      const i = pawns.findIndex(p => p.id === id);
+      if (i >= 0) {
+        const rate = pawns[i].rate || PAWN_RATE;
+        const legacyPaid = (pawns[i].paidPeriods || 0) * (pawns[i].amount * rate);
+        const currentPaid = pawns[i].paidInterest !== undefined ? pawns[i].paidInterest : legacyPaid;
+        pawns[i].paidInterest = currentPaid + amount;
+        pawns[i].status = getContractStatus(pawns[i]);
+        pawnsChanged = true;
+
+        txs.push({
+          id: genId() + '_' + idx,
+          date: dateStr,
+          type: 'interest',
+          customerId: pawns[i].customerId,
+          amount,
+          note: sharedNote || `รับดอกจำนำ (รวดเดียว) ${formatMoney(amount)} – ${cust?.name || ''}`,
+          subType: 'pawn',
+          refId: id,
+          createdAt: baseTime + idx,
+        });
+      }
+    } else if (type === 'daily') {
+      const i = dailyLoans.findIndex(d => d.id === id);
+      if (i >= 0) {
+        const loan = dailyLoans[i];
+        const totalInt = loan.amount * loan.rate;
+        const interestAmount = loan.totalAmount ? amount * (totalInt / loan.totalAmount) : 0;
+        dailyLoans[i].paidAmount = (dailyLoans[i].paidAmount || 0) + amount;
+        if (dailyLoans[i].paidAmount >= dailyLoans[i].totalAmount - 0.01) {
+          dailyLoans[i].paidAmount = dailyLoans[i].totalAmount;
+          dailyLoans[i].status = 'paid';
+          dailyLoans[i].closedDate = dateStr;
+        }
+        dailyChanged = true;
+
+        txs.push({
+          id: genId() + '_' + idx,
+          date: dateStr,
+          type: 'daily_payment',
+          customerId: loan.customerId,
+          refId: id,
+          amount,
+          interestAmount,
+          note: sharedNote || `รับกู้รายวัน (รวดเดียว) – ${cust?.name || ''}`,
+          createdAt: baseTime + idx,
+        });
+      }
+    }
+  });
+
+  if (loansChanged) DB.set('loans', loans);
+  if (pawnsChanged) DB.set('pawns', pawns);
+  if (dailyChanged) DB.set('daily_loans', dailyLoans);
+  DB.set('transactions', txs);
+
+  showToast(`รับเงินรวดเดียว ${staged.length} รายการ รวม ${formatMoney(totalCollected)} แล้ว`);
+  viewCustomerDetails(_batchPayCustomerId);
+  triggerRender();
+});
+
 document.getElementById('closeCustomerDetailsModal').addEventListener('click', () => document.getElementById('customerDetailsModal').close());
 document.getElementById('cancelCustomerDetails').addEventListener('click', () => document.getElementById('customerDetailsModal').close());
+
+// ============================================================
+// Skip / Holiday Payment Date Modal
+// ============================================================
+const SKIP_TYPE_LABELS = {
+  loan: 'กู้ดอกสะสมรายวัน',
+  daily: 'กู้รายวัน',
+  pawn: 'จำนำ',
+};
+
+function openSkipDayModal(type = 'loan') {
+  const modal = document.getElementById('skipDayModal');
+  if (!modal) return;
+
+  const typeLabel = SKIP_TYPE_LABELS[type] || type;
+  document.getElementById('skipDayType').value = type;
+  document.getElementById('skipDayModalTitle').textContent = `⏸️ จัดการวันงดจ่าย – ${typeLabel}`;
+  document.getElementById('skipListHeading').textContent = `รายการวันงดจ่าย (${typeLabel})`;
+
+  const todayStr = today();
+  document.getElementById('skipDateStart').value = todayStr;
+  document.getElementById('skipDateEnd').value = todayStr;
+  document.getElementById('skipNote').value = '';
+
+  const custSelect = document.getElementById('skipCustomer');
+  if (custSelect) {
+    const customers = DB.get('customers');
+    custSelect.innerHTML = '<option value="">ลูกค้าทุกคน</option>' +
+      customers.map(c => `<option value="${c.id}">${c.name}${c.phone ? ` (${c.phone})` : ''}</option>`).join('');
+    custSelect.value = '';
+  }
+
+  renderSkipDayList(type);
+  modal.showModal();
+}
+
+function renderSkipDayList(type) {
+  const listEl = document.getElementById('skipDayList');
+  const countBadge = document.getElementById('skipDayCountBadge');
+  if (!listEl) return;
+
+  const customers = DB.get('customers');
+  const skips = DB.get('skip_days')
+    .filter(s => s && s.type === type)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  if (countBadge) countBadge.textContent = `${skips.length} รายการ`;
+
+  if (skips.length === 0) {
+    listEl.innerHTML = '<div class="empty-state" style="padding:1.25rem 0;">ยังไม่มีวันงดจ่ายที่บันทึกไว้สำหรับประเภทนี้</div>';
+    return;
+  }
+
+  listEl.innerHTML = skips.map(s => {
+    const cust = s.customerId ? customers.find(c => c.id === s.customerId) : null;
+    const scopeText = cust ? cust.name : 'ลูกค้าทุกคน';
+    const scopeClass = cust ? 'badge-pawn' : 'badge-active';
+    return `
+      <div class="skip-item">
+        <div class="skip-item-main">
+          <div class="skip-item-top">
+            <span class="skip-item-date">📅 ${formatDate(s.date)}</span>
+            <span class="type-badge ${scopeClass}">${scopeText}</span>
+          </div>
+          ${s.note ? `<div class="skip-item-note">${s.note}</div>` : ''}
+        </div>
+        <button type="button" class="btn-icon delete" title="ลบวันงดจ่าย" onclick="deleteSkipDay('${s.id}', '${type}')">🗑️</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function deleteSkipDay(id, type) {
+  const skips = DB.get('skip_days').filter(s => s.id !== id);
+  DB.set('skip_days', skips);
+  renderSkipDayList(type || document.getElementById('skipDayType')?.value || 'loan');
+  triggerRender();
+  showToast('ลบวันงดจ่ายแล้ว');
+}
+
+document.getElementById('skipDateStart')?.addEventListener('change', (e) => {
+  const endEl = document.getElementById('skipDateEnd');
+  if (endEl && (!endEl.value || endEl.value < e.target.value)) {
+    endEl.value = e.target.value;
+  }
+});
+
+document.getElementById('skipDayForm')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const type = document.getElementById('skipDayType')?.value || 'loan';
+  const startDate = document.getElementById('skipDateStart')?.value;
+  const endDate = document.getElementById('skipDateEnd')?.value || startDate;
+  const customerId = document.getElementById('skipCustomer')?.value || '';
+  const note = (document.getElementById('skipNote')?.value || '').trim();
+
+  if (!startDate) {
+    showToast('กรุณาเลือกวันที่งดจ่าย', 'error');
+    return;
+  }
+  if (endDate < startDate) {
+    showToast('วันที่สิ้นสุดต้องไม่น้อยกว่าวันที่เริ่มต้น', 'error');
+    return;
+  }
+
+  const dates = generateDateRange(startDate, endDate);
+  const skips = DB.get('skip_days');
+  let addedCount = 0;
+
+  dates.forEach(date => {
+    const exists = skips.some(
+      s => s.type === type && s.date === date && (s.customerId || '') === customerId
+    );
+    if (!exists) {
+      skips.push({
+        id: genId() + '_' + addedCount,
+        date,
+        type,
+        customerId,
+        note,
+        createdAt: Date.now() + addedCount,
+      });
+      addedCount++;
+    }
+  });
+
+  if (addedCount === 0) {
+    showToast('วันที่เลือกถูกบันทึกงดจ่ายไว้แล้ว', 'info');
+    return;
+  }
+
+  DB.set('skip_days', skips);
+  document.getElementById('skipNote').value = '';
+  renderSkipDayList(type);
+  triggerRender();
+  showToast(`บันทึกวันงดจ่าย ${addedCount} วันแล้ว`);
+});
+
+document.getElementById('closeSkipDayModal')?.addEventListener('click', () => document.getElementById('skipDayModal').close());
+document.getElementById('cancelSkipDayModal')?.addEventListener('click', () => document.getElementById('skipDayModal').close());
+
+window.openSkipDayModal = openSkipDayModal;
+window.deleteSkipDay = deleteSkipDay;
 
 function deleteCustomer(id) {
   openConfirm('ต้องการลบข้อมูลลูกค้านี้ใช่ไหม?', () => {
@@ -786,7 +1340,8 @@ function renderLoans(filter, statusFilter) {
     const dailyInterest = l.amount * (rate / 10);
     const unpaid = calcUnpaidInterest({ ...l, _loanDefault: true });
     const endDate = l.status === 'paid' && l.closedDate ? l.closedDate : today();
-    const elapsedDays = Math.max(0, daysBetween(l.date, endDate));
+    const elapsedDays = countBillableDays(l.date, endDate, 'loan', l.customerId);
+    const skippedDays = getSkippedDaysCount(l.date, endDate, 'loan', l.customerId);
     const due = nextDueDate({ ...l, _loanDefault: true });
     const liveStatus = l._liveStatus;
     const statusLabel = { active: 'กำลังดำเนินการ', overdue: 'เกินกำหนด', paid: 'ชำระแล้ว' };
@@ -802,7 +1357,7 @@ function renderLoans(filter, statusFilter) {
         <td style="color:var(--accent-gold)">${formatMoney(dailyInterest)} <small style="color:var(--text-muted)">/ วัน</small></td>
         <td>${formatDate(l.date)}</td>
         <td style="color:${unpaid > 0 ? 'var(--accent-rose)' : 'var(--text-muted)'}; font-weight:600">${formatMoney(unpaid)}</td>
-        <td><span style="color:var(--text-secondary)">${elapsedDays} วัน</span></td>
+        <td><span style="color:var(--text-secondary)">${elapsedDays} วัน</span>${skippedDays > 0 ? `<span class="skip-tag">งด ${skippedDays}</span>` : ''}</td>
         <td>
           <span class="type-badge ${statusBadge[liveStatus] || 'badge-active'}">
             ${statusLabel[liveStatus] || liveStatus}
@@ -947,10 +1502,10 @@ document.getElementById('closeContractForm').addEventListener('submit', (e) => {
     if (idx >= 0) {
       const loan = loans[idx];
       
-      // Calculate unpaid interest at closing
+      // Calculate unpaid interest at closing (excluding skip days)
       const rate = loan.rate || LOAN_RATE;
       const dailyInterest = loan.amount * (rate / 10);
-      const days = Math.max(0, daysBetween(loan.date, closedDate));
+      const days = countBillableDays(loan.date, closedDate, 'loan', loan.customerId);
       const totalAccrued = dailyInterest * days;
       const legacyPaid = (loan.paidPeriods || 0) * (loan.amount * rate);
       const currentPaid = loan.paidInterest !== undefined ? loan.paidInterest : legacyPaid;
@@ -994,10 +1549,10 @@ document.getElementById('closeContractForm').addEventListener('submit', (e) => {
     if (idx >= 0) {
       const pawn = pawns[idx];
 
-      // Calculate unpaid interest at closing
+      // Calculate unpaid interest at closing (excluding skip days)
       const rate = pawn.rate || PAWN_RATE;
       const interestPerPeriod = pawn.amount * rate;
-      const elapsed = calcPeriods(pawn.date, closedDate);
+      const elapsed = calcPeriods(pawn.date, closedDate, 'pawn', pawn.customerId);
       const accrued = elapsed * interestPerPeriod;
       const legacyPaid = (pawn.paidPeriods || 0) * interestPerPeriod;
       const currentPaid = pawn.paidInterest !== undefined ? pawn.paidInterest : legacyPaid;
@@ -1081,7 +1636,8 @@ function renderPawns(filter, statusFilter) {
     const interest = p.amount * rate;
     const unpaid = calcUnpaidInterest(p);
     const endDate = (p.status === 'redeemed' || p.status === 'forfeited') && p.closedDate ? p.closedDate : today();
-    const elapsed = calcPeriods(p.date, endDate);
+    const elapsed = calcPeriods(p.date, endDate, 'pawn', p.customerId);
+    const skippedDays = getSkippedDaysCount(p.date, endDate, 'pawn', p.customerId);
     const paid = p.paidPeriods || 0;
     const due = nextDueDate(p);
     const liveStatus = p._liveStatus;
@@ -1100,7 +1656,7 @@ function renderPawns(filter, statusFilter) {
         <td>${formatDate(p.date)}</td>
         <td>${formatDate(due)}</td>
         <td style="color:${unpaid > 0 ? 'var(--accent-rose)' : 'var(--text-muted)'}; font-weight:600">${formatMoney(unpaid)}</td>
-        <td><span style="color:var(--text-secondary)">${paid}/${elapsed} รอบ</span></td>
+        <td><span style="color:var(--text-secondary)">${paid}/${elapsed} รอบ</span>${skippedDays > 0 ? `<span class="skip-tag">งด ${skippedDays}</span>` : ''}</td>
         <td>
           <span class="type-badge ${statusBadge[liveStatus] || 'badge-active'}">
             ${statusLabel[liveStatus] || liveStatus}
@@ -1252,7 +1808,8 @@ function openPayInterest(type, id) {
   if (type === 'loan') {
     const dailyInterest = item.amount * (rate / 10);
     const endDate = item.status === 'paid' && item.closedDate ? item.closedDate : today();
-    const days = Math.max(0, daysBetween(item.date, endDate));
+    const days = countBillableDays(item.date, endDate, 'loan', item.customerId);
+    const skippedDays = getSkippedDaysCount(item.date, endDate, 'loan', item.customerId);
     const totalAccrued = dailyInterest * days;
     const legacyPaid = (item.paidPeriods || 0) * (item.amount * rate);
     const totalPaid = item.paidInterest !== undefined ? item.paidInterest : legacyPaid;
@@ -1262,7 +1819,7 @@ function openPayInterest(type, id) {
       <strong>ลูกค้า:</strong> ${cust?.name || 'ไม่ระบุ'}<br>
       <strong>เงินต้น:</strong> ${formatMoney(item.amount)}<br>
       <strong>ดอกเบี้ยสะสม:</strong> ${formatMoney(dailyInterest)} / วัน<br>
-      <strong>ผ่านมาแล้ว:</strong> ${days} วัน<br>
+      <strong>ผ่านมาแล้ว:</strong> ${days} วัน${skippedDays > 0 ? ` <span class="skip-tag">หักงดจ่าย ${skippedDays} วัน</span>` : ''}<br>
       <strong>ดอกเบี้ยที่จ่ายแล้ว:</strong> ${formatMoney(totalPaid)}<br>
       <strong>ดอกค้างทั้งหมด:</strong> <span style="color:var(--accent-gold);font-weight:700">${formatMoney(unpaidAmount)}</span>
     `;
@@ -1271,20 +1828,21 @@ function openPayInterest(type, id) {
   } else {
     const interestPerPeriod = item.amount * rate;
     const endDate = (item.status === 'paid' || item.status === 'redeemed' || item.status === 'forfeited') && item.closedDate ? item.closedDate : today();
-    const elapsed = calcPeriods(item.date, endDate);
+    const elapsed = calcPeriods(item.date, endDate, 'pawn', item.customerId);
+    const skippedDays = getSkippedDaysCount(item.date, endDate, 'pawn', item.customerId);
     const legacyPaid = (item.paidPeriods || 0) * interestPerPeriod;
     const totalPaid = item.paidInterest !== undefined ? item.paidInterest : legacyPaid;
     const accrued = elapsed * interestPerPeriod;
     const unpaidAmount = Math.max(0, accrued - totalPaid);
     
     const paidPeriodsEquivalent = interestPerPeriod > 0 ? Math.floor(totalPaid / interestPerPeriod) : 0;
-    const due = addDays(item.date, (paidPeriodsEquivalent + 1) * PERIOD_DAYS);
+    const due = addBillableDays(item.date, (paidPeriodsEquivalent + 1) * PERIOD_DAYS, 'pawn', item.customerId);
 
     document.getElementById('payDetail').innerHTML = `
       <strong>ลูกค้า:</strong> ${cust?.name || 'ไม่ระบุ'}<br>
       <strong>เงินต้น:</strong> ${formatMoney(item.amount)}<br>
       <strong>อัตราดอก:</strong> ${(rate*100).toFixed(1)}% / 10 วัน → ${formatMoney(interestPerPeriod)}/รอบ<br>
-      <strong>รอบที่ผ่านมา:</strong> ${elapsed} รอบ<br>
+      <strong>รอบที่ผ่านมา:</strong> ${elapsed} รอบ${skippedDays > 0 ? ` <span class="skip-tag">หักงดจ่าย ${skippedDays} วัน</span>` : ''}<br>
       <strong>ดอกเบี้ยที่จ่ายแล้ว:</strong> ${formatMoney(totalPaid)}<br>
       <strong>ยอดค้างทั้งหมด:</strong> <span style="color:var(--accent-gold);font-weight:700">${formatMoney(unpaidAmount)}</span><br>
       <strong>ของ:</strong> ${item.item}<br>
@@ -1655,7 +2213,7 @@ function computeMonthlyReportData(month, thYear) {
   const overdueLoans = activeLoans.filter(l => getContractStatus({ ...l, _loanDefault: true }) === 'overdue');
   const overduePawns = activePawns.filter(p => getContractStatus(p) === 'overdue');
   const overdueDaily = activeDaily.filter(d => {
-    const elapsedDays = daysBetween(d.date, today());
+    const elapsedDays = countBillableDays(d.date, today(), 'daily', d.customerId);
     const expectedPaid = Math.min(d.totalAmount, elapsedDays * d.dailyInstallment);
     return (d.paidAmount || 0) < expectedPaid;
   });
@@ -2621,18 +3179,19 @@ function renderDaily(filter, statusFilter) {
     });
   }
 
-  // Compute live status
+  // Compute live status (excluding skip days)
   dailyLoans = dailyLoans.map(d => {
     let liveStatus = d.status;
+    const endDate = d.status === 'paid' && d.closedDate ? d.closedDate : today();
+    const skippedDays = getSkippedDaysCount(d.date, endDate, 'daily', d.customerId);
     if (liveStatus !== 'paid') {
-      const endDate = d.status === 'paid' && d.closedDate ? d.closedDate : today();
-      const elapsedDays = daysBetween(d.date, endDate);
+      const elapsedDays = countBillableDays(d.date, endDate, 'daily', d.customerId);
       const expectedPaid = Math.min(d.totalAmount, elapsedDays * d.dailyInstallment);
       const actualPaid = d.paidAmount || 0;
       if (actualPaid < expectedPaid) liveStatus = 'overdue';
       else liveStatus = 'active';
     }
-    return { ...d, _liveStatus: liveStatus };
+    return { ...d, _liveStatus: liveStatus, _skippedDays: skippedDays };
   });
 
   if (statusFilter) dailyLoans = dailyLoans.filter(l => l._liveStatus === statusFilter);
@@ -2657,7 +3216,7 @@ function renderDaily(filter, statusFilter) {
         <td><strong>${cust?.name || 'ไม่ระบุ'}</strong></td>
         <td style="color:var(--accent-rose);font-weight:600">${formatMoney(d.amount)}</td>
         <td style="color:var(--accent-gold);font-weight:600">${formatMoney(d.totalAmount)}</td>
-        <td>${d.durationDays} วัน</td>
+        <td>${d.durationDays} วัน${d._skippedDays > 0 ? `<span class="skip-tag">งด ${d._skippedDays}</span>` : ''}</td>
         <td style="color:var(--accent-blue)">${formatMoney(d.dailyInstallment)}</td>
         <td style="color:var(--text-secondary)">${formatMoney(paid)}</td>
         <td style="color:${remaining > 0 ? 'var(--accent-rose)' : 'var(--text-muted)'}; font-weight:600">${formatMoney(remaining)}</td>
@@ -2778,7 +3337,8 @@ function openPayDaily(id) {
   const cust = DB.get('customers').find(c => c.id === item.customerId);
   const paid = item.paidAmount || 0;
   const remaining = item.totalAmount - paid;
-  const elapsedDays = daysBetween(item.date, today());
+  const elapsedDays = countBillableDays(item.date, today(), 'daily', item.customerId);
+  const skippedDays = getSkippedDaysCount(item.date, today(), 'daily', item.customerId);
   const expectedPaid = Math.min(item.totalAmount, elapsedDays * item.dailyInstallment);
   const overdueAmount = Math.max(0, expectedPaid - paid);
 
@@ -2789,6 +3349,7 @@ function openPayDaily(id) {
     <strong>ยอดกู้รวมดอก:</strong> ${formatMoney(item.totalAmount)}<br>
     <strong>ยอดส่งต่อวัน:</strong> ${formatMoney(item.dailyInstallment)}<br>
     <strong>ส่งแล้ว:</strong> ${formatMoney(paid)} | <strong>คงเหลือ:</strong> <span style="color:var(--accent-rose)">${formatMoney(remaining)}</span><br>
+    ${skippedDays > 0 ? `<span class="skip-tag" style="margin-left:0;">หักวันงดจ่าย ${skippedDays} วัน</span><br>` : ''}
     ${overdueAmount > 0 ? `<strong style="color:var(--accent-rose)">ยอดที่ควรส่งถึงวันนี้:</strong> ${formatMoney(expectedPaid)} (ค้าง ${formatMoney(overdueAmount)})<br>` : ''}
   `;
 

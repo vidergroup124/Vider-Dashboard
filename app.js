@@ -104,48 +104,81 @@ const PERIOD_DAYS = 10;
 // ============================================================
 // Data Store (localStorage)
 // ============================================================
+function safeParseArray(raw) {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function safeReadStorage(key) {
+  try {
+    return safeParseArray(localStorage.getItem('vider_' + key));
+  } catch (e) {
+    return [];
+  }
+}
+
+function safeWriteStorage(key, arr) {
+  try {
+    localStorage.setItem('vider_' + key, JSON.stringify(arr));
+  } catch (e) {
+    console.warn('localStorage write failed for ' + key, e);
+  }
+}
+
 window.APP_DATA = {
-  customers: JSON.parse(localStorage.getItem('vider_customers') || '[]'),
-  loans: JSON.parse(localStorage.getItem('vider_loans') || '[]'),
-  pawns: JSON.parse(localStorage.getItem('vider_pawns') || '[]'),
-  daily_loans: JSON.parse(localStorage.getItem('vider_daily_loans') || '[]'),
-  transactions: JSON.parse(localStorage.getItem('vider_transactions') || '[]'),
-  skip_days: JSON.parse(localStorage.getItem('vider_skip_days') || '[]')
+  customers: safeReadStorage('customers'),
+  loans: safeReadStorage('loans'),
+  pawns: safeReadStorage('pawns'),
+  daily_loans: safeReadStorage('daily_loans'),
+  transactions: safeReadStorage('transactions'),
+  skip_days: safeReadStorage('skip_days')
 };
 
 const DB = {
-  get: (key) => window.APP_DATA[key] || [],
-  set: (key, val) => {
-    // Use localStorage as the pristine old state, because APP_DATA might have been mutated in-place
-    const oldArr = JSON.parse(localStorage.getItem('vider_' + key) || '[]');
-    const newArr = val || [];
+  get: (key) => Array.isArray(window.APP_DATA[key]) ? window.APP_DATA[key] : [],
+  set: (key, val, options = {}) => {
+    const oldArr = safeReadStorage(key);
+    const newArr = Array.isArray(val) ? val.slice() : [];
     
     // Optimistic local update & LocalStorage fallback cache
     window.APP_DATA[key] = newArr;
-    localStorage.setItem('vider_' + key, JSON.stringify(newArr));
+    safeWriteStorage(key, newArr);
     
     if (window.firebaseDb && window.firestore) {
-      const oldMap = new Map(oldArr.map(i => [i.id, i]));
-      const newMap = new Map(newArr.map(i => [i.id, i]));
-      
-      const batch = window.firestore.writeBatch(window.firebaseDb);
-      
-      for (const [id, item] of oldMap) {
-        if (!newMap.has(id)) {
-          batch.delete(window.firestore.doc(window.firebaseDb, key, id));
+      try {
+        const oldMap = new Map(oldArr.map(i => [i.id, i]));
+        const newMap = new Map(newArr.map(i => [i.id, i]));
+        
+        const batch = window.firestore.writeBatch(window.firebaseDb);
+        
+        for (const [id] of oldMap) {
+          if (!newMap.has(id)) {
+            batch.delete(window.firestore.doc(window.firebaseDb, key, id));
+          }
         }
-      }
-      for (const [id, item] of newMap) {
-        const oldItem = oldMap.get(id);
-        if (!oldItem || JSON.stringify(oldItem) !== JSON.stringify(item)) {
-          batch.set(window.firestore.doc(window.firebaseDb, key, id), item);
+        for (const [id, item] of newMap) {
+          const oldItem = oldMap.get(id);
+          if (!oldItem || JSON.stringify(oldItem) !== JSON.stringify(item)) {
+            batch.set(window.firestore.doc(window.firebaseDb, key, id), item);
+          }
         }
+        
+        batch.commit().catch(e => {
+          console.error('Firestore sync err (' + key + '):', e);
+          if (typeof options.onSyncError === 'function') {
+            options.onSyncError(e);
+          } else if (typeof showToast === 'function' && !document.querySelector('dialog[open]')) {
+            showToast('ออฟไลน์: บันทึกลงเครื่องแล้ว', 'error');
+          }
+        });
+      } catch (e) {
+        console.error('Firestore batch build err (' + key + '):', e);
+        if (typeof options.onSyncError === 'function') options.onSyncError(e);
       }
-      
-      batch.commit().catch(e => {
-        console.error('Firestore sync err:', e);
-        if (typeof showToast === 'function') showToast('ออฟไลน์: บันทึกลงเครื่องแล้ว', 'error');
-      });
     }
   }
 };
@@ -174,25 +207,32 @@ window.addEventListener('firebaseReady', async () => {
   let totalDocs = 0;
   
   try {
-    const snapshots = await Promise.all(
+    const results = await Promise.allSettled(
       collections.map(col => window.firestore.getDocs(window.firestore.collection(window.firebaseDb, col)))
     );
     
-    snapshots.forEach((snap, idx) => {
-      totalDocs += snap.size;
-      window.APP_DATA[collections[idx]] = snap.docs.map(d => d.data());
+    const syncedCollections = [];
+    results.forEach((res, idx) => {
+      const col = collections[idx];
+      if (res.status === 'fulfilled') {
+        totalDocs += res.value.size;
+        window.APP_DATA[col] = res.value.docs.map(d => d.data());
+        syncedCollections.push(col);
+      } else {
+        console.warn('Firestore fetch failed for ' + col + ' - keeping local data:', res.reason);
+      }
     });
 
-    if (true) {
+    if (syncedCollections.length > 0) {
       console.log("Syncing LocalStorage to Firestore (Merge)...");
       const batch = window.firestore.writeBatch(window.firebaseDb);
       let needsMigration = false;
-      collections.forEach(col => {
-        const localData = JSON.parse(localStorage.getItem('vider_' + col) || '[]');
+      syncedCollections.forEach(col => {
+        const localData = safeReadStorage(col);
         const cloudMap = new Map(window.APP_DATA[col].map(i => [i.id, i]));
         
         localData.forEach(item => {
-          if (!cloudMap.has(item.id)) {
+          if (item && item.id && !cloudMap.has(item.id)) {
             batch.set(window.firestore.doc(window.firebaseDb, col, item.id), item);
             window.APP_DATA[col].push(item);
             needsMigration = true;
@@ -205,19 +245,25 @@ window.addEventListener('firebaseReady', async () => {
       }
     }
 
-    // Set up real-time listeners
+    // Set up real-time listeners (with error callback so one collection never breaks others)
     collections.forEach(col => {
-      window.firestore.onSnapshot(window.firestore.collection(window.firebaseDb, col), (snap) => {
-        const serverData = snap.docs.map(d => d.data());
-        // Prevent wiping local data if server unexpectedly returns empty (e.g. rules blocked migration)
-        if (serverData.length === 0 && window.APP_DATA[col] && window.APP_DATA[col].length > 0) {
-          console.warn('Server returned empty for ' + col + ' - preserving local data');
-          return;
+      window.firestore.onSnapshot(
+        window.firestore.collection(window.firebaseDb, col),
+        (snap) => {
+          const serverData = snap.docs.map(d => d.data());
+          // Prevent wiping local data if server unexpectedly returns empty (e.g. rules blocked migration)
+          if (serverData.length === 0 && window.APP_DATA[col] && window.APP_DATA[col].length > 0) {
+            console.warn('Server returned empty for ' + col + ' - preserving local data');
+            return;
+          }
+          window.APP_DATA[col] = serverData;
+          safeWriteStorage(col, window.APP_DATA[col]);
+          triggerRender();
+        },
+        (err) => {
+          console.warn('Firestore listener error for ' + col + ':', err);
         }
-        window.APP_DATA[col] = serverData;
-        localStorage.setItem('vider_' + col, JSON.stringify(window.APP_DATA[col]));
-        triggerRender();
-      });
+      );
     });
 
     // Hide loader
@@ -242,19 +288,41 @@ function genId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
-// Helpers
+// Helpers (timezone-safe local calendar dates)
+function parseDateParts(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return null;
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  const d = parseInt(parts[2], 10);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+  return { y, m, d };
+}
+
 function today() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 function addDays(dateStr, days) {
-  const d = new Date(dateStr);
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  const p = parseDateParts(dateStr);
+  if (!p) return dateStr;
+  const dt = new Date(Date.UTC(p.y, p.m - 1, p.d + Number(days || 0)));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 function daysBetween(d1, d2) {
-  const ms = new Date(d2) - new Date(d1);
+  const p1 = parseDateParts(d1);
+  const p2 = parseDateParts(d2);
+  if (!p1 || !p2) return 0;
+  const ms = Date.UTC(p2.y, p2.m - 1, p2.d) - Date.UTC(p1.y, p1.m - 1, p1.d);
   return Math.floor(ms / 86400000);
 }
 
@@ -418,6 +486,21 @@ function showToast(msg, type = 'success') {
   el.textContent = `${icons[type] || ''} ${msg}`;
   document.getElementById('toastContainer').appendChild(el);
   setTimeout(() => el.remove(), 3200);
+}
+
+function showInlineFeedback(elId, msg, type = 'success') {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const icons = { success: '✅', error: '❌', info: 'ℹ️' };
+  if (!msg) {
+    el.hidden = true;
+    el.textContent = '';
+    el.className = 'inline-feedback';
+    return;
+  }
+  el.className = `inline-feedback ${type}`;
+  el.textContent = `${icons[type] || ''} ${msg}`;
+  el.hidden = false;
 }
 
 // ============================================================
@@ -807,6 +890,7 @@ function viewCustomerDetails(id) {
   if (batchNoteEl) batchNoteEl.value = '';
 
   renderBatchPayList(id, batchDateEl?.value || today());
+  showInlineFeedback('batchPayFeedback', '');
   document.getElementById('customerDetailsModal').showModal();
 }
 
@@ -1022,7 +1106,7 @@ document.getElementById('confirmBatchPayBtn')?.addEventListener('click', () => {
   );
 
   if (checkedRows.length === 0) {
-    showToast('กรุณาติ๊กเลือกอย่างน้อย 1 สัญญา', 'error');
+    showInlineFeedback('batchPayFeedback', 'กรุณาติ๊กเลือกอย่างน้อย 1 สัญญา', 'error');
     return;
   }
 
@@ -1043,7 +1127,7 @@ document.getElementById('confirmBatchPayBtn')?.addEventListener('click', () => {
     const id = row.dataset.batchId;
     const amount = parseFloat(row.querySelector('.batch-row-amount')?.value);
     if (!amount || amount <= 0) {
-      showToast('กรุณากรอกจำนวนเงินให้มากกว่า 0 ทุกรายการที่เลือก', 'error');
+      showInlineFeedback('batchPayFeedback', 'กรุณากรอกจำนวนเงินให้มากกว่า 0 ทุกรายการที่เลือก', 'error');
       return;
     }
     if (type === 'daily') {
@@ -1051,7 +1135,7 @@ document.getElementById('confirmBatchPayBtn')?.addEventListener('click', () => {
       if (dItem) {
         const remaining = Math.max(0, dItem.totalAmount - (dItem.paidAmount || 0));
         if (amount > remaining + 0.01) {
-          showToast(`ยอดกู้รายวันเกินคงเหลือ (${formatMoney(remaining)})`, 'error');
+          showInlineFeedback('batchPayFeedback', `ยอดกู้รายวันเกินคงเหลือ (${formatMoney(remaining)})`, 'error');
           return;
         }
       }
@@ -1137,13 +1221,16 @@ document.getElementById('confirmBatchPayBtn')?.addEventListener('click', () => {
     }
   });
 
-  if (loansChanged) DB.set('loans', loans);
-  if (pawnsChanged) DB.set('pawns', pawns);
-  if (dailyChanged) DB.set('daily_loans', dailyLoans);
-  DB.set('transactions', txs);
+  const syncWarn = () => {
+    showInlineFeedback('batchPayFeedback', 'บันทึกในเครื่องแล้ว แต่ไม่สามารถซิงก์ขึ้นคลาวด์ได้ (กรุณาตรวจสอบอินเทอร์เน็ตหรือ Firestore Rules)', 'info');
+  };
+  if (loansChanged) DB.set('loans', loans, { onSyncError: syncWarn });
+  if (pawnsChanged) DB.set('pawns', pawns, { onSyncError: syncWarn });
+  if (dailyChanged) DB.set('daily_loans', dailyLoans, { onSyncError: syncWarn });
+  DB.set('transactions', txs, { onSyncError: syncWarn });
 
-  showToast(`รับเงินรวดเดียว ${staged.length} รายการ รวม ${formatMoney(totalCollected)} แล้ว`);
   viewCustomerDetails(_batchPayCustomerId);
+  showInlineFeedback('batchPayFeedback', `รับเงินรวดเดียว ${staged.length} รายการ รวม ${formatMoney(totalCollected)} เรียบร้อยแล้ว`, 'success');
   triggerRender();
 });
 
@@ -1159,6 +1246,29 @@ const SKIP_TYPE_LABELS = {
   pawn: 'จำนำ',
 };
 
+let _lastSkipStartDate = '';
+
+function updateSkipRangePreview() {
+  const previewEl = document.getElementById('skipRangePreview');
+  if (!previewEl) return;
+  const startDate = document.getElementById('skipDateStart')?.value || '';
+  const endDate = document.getElementById('skipDateEnd')?.value || startDate;
+  if (!startDate) {
+    previewEl.textContent = '';
+    return;
+  }
+  if (endDate < startDate) {
+    previewEl.textContent = '⚠️ วันที่สิ้นสุดต้องไม่น้อยกว่าวันที่เริ่มต้น';
+    return;
+  }
+  const dates = generateDateRange(startDate, endDate);
+  if (dates.length === 1) {
+    previewEl.textContent = `จะบันทึก: 1 วัน (${formatDate(startDate)})`;
+  } else {
+    previewEl.textContent = `จะบันทึก: ${dates.length} วัน (${formatDate(startDate)} – ${formatDate(endDate)})`;
+  }
+}
+
 function openSkipDayModal(type = 'loan') {
   const modal = document.getElementById('skipDayModal');
   if (!modal) return;
@@ -1171,6 +1281,7 @@ function openSkipDayModal(type = 'loan') {
   const todayStr = today();
   document.getElementById('skipDateStart').value = todayStr;
   document.getElementById('skipDateEnd').value = todayStr;
+  _lastSkipStartDate = todayStr;
   document.getElementById('skipNote').value = '';
 
   const custSelect = document.getElementById('skipCustomer');
@@ -1181,6 +1292,8 @@ function openSkipDayModal(type = 'loan') {
     custSelect.value = '';
   }
 
+  showInlineFeedback('skipDayFeedback', '');
+  updateSkipRangePreview();
   renderSkipDayList(type);
   modal.showModal();
 }
@@ -1223,68 +1336,108 @@ function renderSkipDayList(type) {
 
 function deleteSkipDay(id, type) {
   const skips = DB.get('skip_days').filter(s => s.id !== id);
-  DB.set('skip_days', skips);
-  renderSkipDayList(type || document.getElementById('skipDayType')?.value || 'loan');
-  triggerRender();
-  showToast('ลบวันงดจ่ายแล้ว');
-}
-
-document.getElementById('skipDateStart')?.addEventListener('change', (e) => {
-  const endEl = document.getElementById('skipDateEnd');
-  if (endEl && (!endEl.value || endEl.value < e.target.value)) {
-    endEl.value = e.target.value;
-  }
-});
-
-document.getElementById('skipDayForm')?.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const type = document.getElementById('skipDayType')?.value || 'loan';
-  const startDate = document.getElementById('skipDateStart')?.value;
-  const endDate = document.getElementById('skipDateEnd')?.value || startDate;
-  const customerId = document.getElementById('skipCustomer')?.value || '';
-  const note = (document.getElementById('skipNote')?.value || '').trim();
-
-  if (!startDate) {
-    showToast('กรุณาเลือกวันที่งดจ่าย', 'error');
-    return;
-  }
-  if (endDate < startDate) {
-    showToast('วันที่สิ้นสุดต้องไม่น้อยกว่าวันที่เริ่มต้น', 'error');
-    return;
-  }
-
-  const dates = generateDateRange(startDate, endDate);
-  const skips = DB.get('skip_days');
-  let addedCount = 0;
-
-  dates.forEach(date => {
-    const exists = skips.some(
-      s => s.type === type && s.date === date && (s.customerId || '') === customerId
-    );
-    if (!exists) {
-      skips.push({
-        id: genId() + '_' + addedCount,
-        date,
-        type,
-        customerId,
-        note,
-        createdAt: Date.now() + addedCount,
-      });
-      addedCount++;
+  DB.set('skip_days', skips, {
+    onSyncError: () => {
+      showInlineFeedback('skipDayFeedback', 'ลบในเครื่องแล้ว แต่ไม่สามารถซิงก์ขึ้นคลาวด์ได้ (กรุณาเช็ก Firestore Rules หรืออินเทอร์เน็ต)', 'info');
     }
   });
-
-  if (addedCount === 0) {
-    showToast('วันที่เลือกถูกบันทึกงดจ่ายไว้แล้ว', 'info');
-    return;
-  }
-
-  DB.set('skip_days', skips);
-  document.getElementById('skipNote').value = '';
-  renderSkipDayList(type);
+  renderSkipDayList(type || document.getElementById('skipDayType')?.value || 'loan');
   triggerRender();
-  showToast(`บันทึกวันงดจ่าย ${addedCount} วันแล้ว`);
-});
+  showInlineFeedback('skipDayFeedback', 'ลบวันงดจ่ายเรียบร้อยแล้ว', 'success');
+}
+
+function syncSkipEndDate() {
+  const startEl = document.getElementById('skipDateStart');
+  const endEl = document.getElementById('skipDateEnd');
+  if (!startEl || !endEl) return;
+  const newStart = startEl.value;
+  if (newStart && (!endEl.value || endEl.value < newStart || endEl.value === _lastSkipStartDate)) {
+    endEl.value = newStart;
+  }
+  _lastSkipStartDate = newStart;
+  updateSkipRangePreview();
+}
+
+document.getElementById('skipDateStart')?.addEventListener('input', syncSkipEndDate);
+document.getElementById('skipDateStart')?.addEventListener('change', syncSkipEndDate);
+document.getElementById('skipDateEnd')?.addEventListener('input', updateSkipRangePreview);
+document.getElementById('skipDateEnd')?.addEventListener('change', updateSkipRangePreview);
+
+function handleSkipDaySubmit(e) {
+  if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  try {
+    const type = document.getElementById('skipDayType')?.value || 'loan';
+    const startDate = (document.getElementById('skipDateStart')?.value || '').trim();
+    const rawEnd = (document.getElementById('skipDateEnd')?.value || '').trim();
+    const endDate = rawEnd || startDate;
+    const customerId = document.getElementById('skipCustomer')?.value || '';
+    const note = (document.getElementById('skipNote')?.value || '').trim();
+
+    if (!startDate) {
+      showInlineFeedback('skipDayFeedback', 'กรุณาเลือกวันที่งดจ่าย', 'error');
+      return;
+    }
+    if (endDate < startDate) {
+      showInlineFeedback('skipDayFeedback', 'วันที่สิ้นสุดต้องไม่น้อยกว่าวันที่เริ่มต้น กรุณาเลือกช่วงวันใหม่อีกครั้ง', 'error');
+      return;
+    }
+
+    const dates = generateDateRange(startDate, endDate);
+    if (dates.length === 0) {
+      showInlineFeedback('skipDayFeedback', 'รูปแบบวันที่ไม่ถูกต้อง กรุณาเลือกวันใหม่อีกครั้ง', 'error');
+      return;
+    }
+
+    const skips = DB.get('skip_days').slice();
+    let addedCount = 0;
+
+    dates.forEach(date => {
+      const exists = skips.some(
+        s => s && s.type === type && s.date === date && (s.customerId || '') === customerId
+      );
+      if (!exists) {
+        skips.push({
+          id: genId() + '_' + addedCount,
+          date,
+          type,
+          customerId,
+          note,
+          createdAt: Date.now() + addedCount,
+        });
+        addedCount++;
+      }
+    });
+
+    if (addedCount === 0) {
+      const label = dates.length === 1 ? formatDate(startDate) : `${formatDate(startDate)} – ${formatDate(endDate)}`;
+      showInlineFeedback('skipDayFeedback', `วันที่เลือก (${label}) ถูกบันทึกงดจ่ายไว้แล้ว`, 'info');
+      return;
+    }
+
+    DB.set('skip_days', skips, {
+      onSyncError: () => {
+        showInlineFeedback(
+          'skipDayFeedback',
+          `บันทึกวันงดจ่าย ${addedCount} วันลงเครื่องแล้ว แต่ซิงก์ขึ้นคลาวด์ไม่สำเร็จ (กรุณาเช็ก Firestore Rules สำหรับคอลเลกชัน skip_days หรืออินเทอร์เน็ต)`,
+          'info'
+        );
+      }
+    });
+
+    const noteEl = document.getElementById('skipNote');
+    if (noteEl) noteEl.value = '';
+    renderSkipDayList(type);
+    triggerRender();
+
+    const rangeLabel = dates.length === 1 ? formatDate(startDate) : `${formatDate(startDate)} – ${formatDate(endDate)}`;
+    showInlineFeedback('skipDayFeedback', `บันทึกวันงดจ่าย ${addedCount} วัน (${rangeLabel}) เรียบร้อยแล้ว`, 'success');
+  } catch (err) {
+    console.error('Skip day save error:', err);
+    showInlineFeedback('skipDayFeedback', 'บันทึกวันงดจ่ายไม่สำเร็จ: ' + (err?.message || err), 'error');
+  }
+}
+
+document.getElementById('skipDayForm')?.addEventListener('submit', handleSkipDaySubmit);
 
 document.getElementById('closeSkipDayModal')?.addEventListener('click', () => document.getElementById('skipDayModal').close());
 document.getElementById('cancelSkipDayModal')?.addEventListener('click', () => document.getElementById('skipDayModal').close());

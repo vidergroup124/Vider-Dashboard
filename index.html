@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=9" />
 
   <!-- Firebase SDK -->
   <script type="module">
@@ -1048,6 +1048,7 @@
             <div>เลือกแล้ว <strong id="batchPaySelectedCount">0</strong> สัญญา</div>
             <div class="batch-pay-total">ยอดรวม: <strong id="batchPayTotalAmount">฿0</strong></div>
           </div>
+          <div class="inline-feedback" id="batchPayFeedback" role="status" aria-live="polite" hidden></div>
         </div>
 
         <div class="modal-actions">
@@ -1095,8 +1096,10 @@
             </div>
           </div>
           <div class="skip-form-actions">
-            <button type="submit" class="btn btn-primary">⏸️ บันทึกวันงดจ่าย</button>
+            <span class="skip-range-preview" id="skipRangePreview"></span>
+            <button type="submit" id="saveSkipDayBtn" class="btn btn-primary">⏸️ บันทึกวันงดจ่าย</button>
           </div>
+          <div class="inline-feedback" id="skipDayFeedback" role="status" aria-live="polite" hidden></div>
         </form>
 
         <div class="skip-list-section">
@@ -1139,7 +1142,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
   </div>
 
   <script>
